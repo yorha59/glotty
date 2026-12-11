@@ -33,17 +33,34 @@ final class SelectionGrabber {
             return nil
         }
         let focused = focusedRef as! AXUIElement
+        return selectedText(of: focused)
+    }
 
+    private func selectedText(of element: AXUIElement) -> String? {
         var textAny: AnyObject?
         let textResult = AXUIElementCopyAttributeValue(
-            focused,
+            element,
             kAXSelectedTextAttribute as CFString,
             &textAny
         )
-        guard textResult == .success, let text = textAny as? String else {
+        guard textResult == .success, let text = textAny as? String, !text.isEmpty else {
             return nil
         }
-        return text.isEmpty ? nil : text
+
+        // Chromium can return shifted AXSelectedText after auto-hyphenated
+        // line breaks. Ask the web area for the string at its selection range.
+        var role: AnyObject?
+        if AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role) == .success,
+           role as? String == "AXWebArea",
+           let range = selectedRange(of: element) {
+            var rangeText: AnyObject?
+            if AXUIElementCopyParameterizedAttributeValue(
+                element, kAXStringForRangeParameterizedAttribute as CFString, range, &rangeText
+            ) == .success, let resolved = rangeText as? String, !resolved.isEmpty {
+                return resolved
+            }
+        }
+        return text
     }
 
     /// Screen rectangle of the current selection, via the focused element's
@@ -63,30 +80,7 @@ final class SelectionGrabber {
         }
         let focused = focusedRef as! AXUIElement
 
-        var rangeAny: AnyObject?
-        guard AXUIElementCopyAttributeValue(
-                focused, kAXSelectedTextRangeAttribute as CFString, &rangeAny) == .success,
-              let rangeRef = rangeAny,
-              CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
-            return nil
-        }
-        let rangeValue = rangeRef as! AXValue
-
-        var boundsAny: AnyObject?
-        guard AXUIElementCopyParameterizedAttributeValue(
-                focused, kAXBoundsForRangeParameterizedAttribute as CFString,
-                rangeValue, &boundsAny) == .success,
-              let boundsRef = boundsAny,
-              CFGetTypeID(boundsRef) == AXValueGetTypeID() else {
-            return nil
-        }
-
-        var rect = CGRect.zero
-        guard AXValueGetValue(boundsRef as! AXValue, .cgRect, &rect),
-              rect.width > 0 || rect.height > 0 else {
-            return nil
-        }
-        return rect
+        return boundsForSelectedRange(focused)
     }
 
     /// What the hover trigger needs: the selected text plus geometry, read in
@@ -120,10 +114,7 @@ final class SelectionGrabber {
         }
         let focused = focusedRef as! AXUIElement
 
-        var textAny: AnyObject?
-        guard AXUIElementCopyAttributeValue(
-                focused, kAXSelectedTextAttribute as CFString, &textAny) == .success,
-              let text = textAny as? String,
+        guard let text = selectedText(of: focused),
               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return nil
         }
@@ -146,20 +137,25 @@ final class SelectionGrabber {
         AXUIElementSetAttributeValue(axApp, "AXManualAccessibility" as CFString, kCFBooleanTrue)
     }
 
-    /// Precise selection bounds via `kAXBoundsForRangeParameterizedAttribute`.
-    /// Many apps don't implement it — returns `nil` there.
-    private func boundsForSelectedRange(_ el: AXUIElement) -> CGRect? {
+    private func selectedRange(of element: AXUIElement) -> AXValue? {
         var rangeAny: AnyObject?
         guard AXUIElementCopyAttributeValue(
-                el, kAXSelectedTextRangeAttribute as CFString, &rangeAny) == .success,
+                element, kAXSelectedTextRangeAttribute as CFString, &rangeAny) == .success,
               let rangeRef = rangeAny,
               CFGetTypeID(rangeRef) == AXValueGetTypeID() else {
             return nil
         }
+        return (rangeRef as! AXValue)
+    }
+
+    /// Precise selection bounds via `kAXBoundsForRangeParameterizedAttribute`.
+    /// Many apps don't implement it — returns `nil` there.
+    private func boundsForSelectedRange(_ el: AXUIElement) -> CGRect? {
+        guard let range = selectedRange(of: el) else { return nil }
         var boundsAny: AnyObject?
         guard AXUIElementCopyParameterizedAttributeValue(
                 el, kAXBoundsForRangeParameterizedAttribute as CFString,
-                rangeRef as! AXValue, &boundsAny) == .success,
+                range, &boundsAny) == .success,
               let boundsRef = boundsAny,
               CFGetTypeID(boundsRef) == AXValueGetTypeID() else {
             return nil
